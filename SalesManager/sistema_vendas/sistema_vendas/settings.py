@@ -22,7 +22,7 @@ DEBUG = config(
     default=False,
     cast=bool
 )
-
+DEBUG=False
 
 # =========================================================
 # ALLOWED HOSTS
