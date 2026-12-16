@@ -22,7 +22,7 @@ DEBUG = config(
     default=False,
     cast=bool
 )
-DEBUG=False
+
 
 # =========================================================
 # ALLOWED HOSTS
@@ -34,11 +34,9 @@ ALLOWED_HOSTS = config(
     cast=Csv()
 )
 
-if '.onrender.com' not in ALLOWED_HOSTS:
-    ALLOWED_HOSTS.append('.onrender.com')
-
-if 'salasmanager.onrender.com' not in ALLOWED_HOSTS:
-    ALLOWED_HOSTS.append('salasmanager.onrender.com')
+for host in ('.onrender.com', 'salasmanager.onrender.com'):
+    if host not in ALLOWED_HOSTS:
+        ALLOWED_HOSTS.append(host)
 
 
 # =========================================================
@@ -107,31 +105,61 @@ TEMPLATES = [
 
 
 # =========================================================
-# DATABASE
-# Render + Supabase PostgreSQL
+# DATABASE — Supabase OBRIGATÓRIO (sem fallback SQLite)
+# =========================================================
+#
+# A env var DATABASE_URL é OBRIGATÓRIA. Formatos aceitos:
+#
+#   CONEXÃO DIRETA (IPv6):
+#   postgresql://postgres:<SENHA>@db.tdjvokibailegvibwgur.supabase.co:5432/postgres?sslmode=require
+#
+#   SESSION POOLER (IPv4 — use se a direta der timeout no Render):
+#   postgresql://postgres.tdjvokibailegvibwgur:<SENHA>@aws-0-us-west-2.pooler.supabase.com:5432/postgres?sslmode=require
+#
+#   TRANSACTION POOLER (IPv4):
+#   postgresql://postgres.tdjvokibailegvibwgur:<SENHA>@aws-0-us-west-2.pooler.supabase.com:6543/postgres?sslmode=require
+#
+# Regras:
+#   - Conexão direta (db.<ref>.supabase.co): conn_max_age=600 OK
+#   - Session pooler (porta 5432 no pooler): conn_max_age=0
+#   - Transaction pooler (porta 6543): conn_max_age=0 OBRIGATÓRIO
+#   - sslmode=require sempre
+#
 # =========================================================
 
-DATABASE_URL = config(
-    'DATABASE_URL',
-    default='sqlite:///db.sqlite3'
-)
+DATABASE_URL = config('DATABASE_URL', default=None)
 
-if DATABASE_URL.startswith('postgres'):
-    DATABASES = {
-        'default': dj_database_url.config(
-            default=DATABASE_URL,
-            conn_max_age=600,
-            conn_health_checks=True,
-            ssl_require=True,
-        )
-    }
-else:
-    DATABASES = {
-        'default': {
-            'ENGINE': 'django.db.backends.sqlite3',
-            'NAME': BASE_DIR / 'db.sqlite3',
-        }
-    }
+if not DATABASE_URL:
+    raise RuntimeError(
+        "DATABASE_URL não configurada. "
+        "Defina a env var no Render apontando para o Supabase."
+    )
+
+if not DATABASE_URL.startswith(('postgres://', 'postgresql://')):
+    raise RuntimeError(
+        f"DATABASE_URL inválida (precisa ser postgres:// ou postgresql://). "
+        f"Valor atual começa com: {DATABASE_URL[:20]!r}"
+    )
+
+# Detecta se é pooler para escolher conn_max_age correto
+_IS_POOLER = '.pooler.supabase.com' in DATABASE_URL
+_IS_TRANSACTION_POOLER = _IS_POOLER and ':6543' in DATABASE_URL
+
+DATABASES = {
+    'default': dj_database_url.parse(
+        DATABASE_URL,
+        conn_max_age=0 if (_IS_POOLER or _IS_TRANSACTION_POOLER) else 600,
+        conn_health_checks=True,
+    )
+}
+
+DATABASES['default'].setdefault('OPTIONS', {})
+DATABASES['default']['OPTIONS']['sslmode'] = 'require'
+
+# Transaction pooler (6543) não suporta prepared statements no psycopg3.
+# Se um dia migrar de psycopg2 para psycopg3, descomente:
+# if _IS_TRANSACTION_POOLER:
+#     DATABASES['default']['OPTIONS']['prepare_threshold'] = None
 
 
 # =========================================================
@@ -259,9 +287,15 @@ STATIC_ROOT = os.path.join(
     'staticfiles'
 )
 
-STATICFILES_STORAGE = (
-    'whitenoise.storage.CompressedManifestStaticFilesStorage'
-)
+# Django 5.x: STORAGES substitui STATICFILES_STORAGE (deprecado)
+STORAGES = {
+    'default': {
+        'BACKEND': 'django.core.files.storage.FileSystemStorage',
+    },
+    'staticfiles': {
+        'BACKEND': 'whitenoise.storage.CompressedManifestStaticFilesStorage',
+    },
+}
 
 
 # =========================================================
@@ -336,6 +370,10 @@ if not DEBUG:
 WHITENOISE_USE_FINDERS = True
 
 
+# =========================================================
+# LOGGING
+# =========================================================
+
 LOGGING = {
     'version': 1,
     'disable_existing_loggers': False,
@@ -344,12 +382,17 @@ LOGGING = {
     },
     'root': {
         'handlers': ['console'],
-        'level': 'DEBUG',
+        'level': 'INFO',
     },
     'loggers': {
         'django.request': {
             'handlers': ['console'],
             'level': 'ERROR',
+            'propagate': False,
+        },
+        'django.db.backends': {
+            'handlers': ['console'],
+            'level': 'WARNING',
             'propagate': False,
         },
     },
